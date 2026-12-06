@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from latbot.basis.momentum import _Series
 from latbot.basis.runner import VENUES
 from tools.momentum_replay import PRESETS, Bar, Ring, _months, replay, series_move
@@ -75,6 +77,76 @@ def test_a_long_replay_keeps_every_close_past_the_live_cap():
         mom_mod._KEEP = 1000
     # three round trips fire more than once each; the live cap of 2 would have dropped them
     assert report["trades"] > 2
+
+
+def test_a_full_ring_does_not_freeze_the_ema():
+    from tools.momentum_replay import _ema_cache, _fast_ema
+    _ema_cache.clear()
+    ring = Ring(80)
+    for i in range(80):
+        ring.append((float(i), 100.0))
+    first = _fast_ema(ring, 40.0)
+    assert first == pytest.approx(100.0)
+    for i in range(80, 160):
+        ring.append((float(i), 200.0))
+    assert len(ring) == 80  # full: length no longer changes
+    later = _fast_ema(ring, 40.0)
+    assert later is not None and later > 150.0
+
+
+def test_baseline_wick_clamp_uses_the_unraised_arm():
+    import latbot.basis.momentum as mom_mod
+    from tools.momentum_replay import _clamp_mid
+    saved = mom_mod.effective_trail_arm_pct
+
+    class Trade:
+        status = "open"
+        entry_px = 100.0
+        best_px = 100.45  # +0.45%: arms a 0.4% trail, not the ~0.50% fee floor
+        direction = 1
+        asset = "BTC"
+
+    class Mom:
+        sc = type("S", (), {"_pairs": {("binance", "BTC"): type("P", (), {"taker": {"perp": 0.0005}})()}})()
+
+        def _f(self, name, default):
+            return {"mom_trail_pct": 0.4, "mom_trail_arm_pct": 0.4, "mom_stop_pct": 0.5}[name]
+
+    try:
+        raised = _clamp_mid(Mom(), Trade(), 99.0)
+        mom_mod.effective_trail_arm_pct = lambda arm, dist, fee: arm
+        raw = _clamp_mid(Mom(), Trade(), 99.0)
+    finally:
+        mom_mod.effective_trail_arm_pct = saved
+    # the 0.4% trail sits above the hard stop, so the baseline exits there
+    assert raw > raised
+    assert raw * (1.0 - 0.0001) == pytest.approx(100.45 * 0.996)
+
+
+def test_one_symbol_going_quiet_does_not_turn_the_gap_into_a_move():
+    start = 1_700_000_000
+    btc = _flat(start, 12, 100.0)
+    # one missing minute is past mom_stale_s, and the 110 print is still inside the entry window
+    eth = _flat(start, 8, 100.0) + [Bar(start + 9 * 60, 110.0, 110.0, 110.0, 110.0)]
+    report = replay({"BTC": btc, "ETH": eth}, dict(
+        mom_htf_enabled=False, mom_vol_enabled=False, mom_window_s=120.0, mom_trend_s=240.0,
+        mom_entry_pct=0.6, mom_trend_pct=0.3, mom_entry_mode="breakout", fee_floor=True,
+    ), label="gap")
+    assert report["gaps_over_stale"] >= 1
+    assert report["trades"] == 0
+
+
+def test_a_symbol_that_ends_early_is_still_closed():
+    start = 1_700_000_000
+    eth = _flat(start, 30, 100.0) + _ramp(start + 30 * 60, 10, 100.0, 103.0)
+    btc = _flat(start, 80, 50.0)
+    report = replay({"BTC": btc, "ETH": eth}, dict(
+        mom_htf_enabled=False, mom_vol_enabled=False, mom_window_s=120.0, mom_trend_s=240.0,
+        mom_entry_pct=0.6, mom_trend_pct=0.3, mom_trail_arm_pct=50.0, mom_max_hold_s=100_000.0,
+        mom_entry_mode="breakout", fee_floor=True,
+    ), label="tail")
+    assert report["still_open"] == 0
+    assert report["by_reason"]["end of data"]["n"] >= 1
 
 
 def test_month_list_stops_before_an_exclusive_end_on_the_first():

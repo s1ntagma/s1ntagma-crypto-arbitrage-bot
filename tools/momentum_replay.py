@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.request import urlopen
 
-from latbot.basis.momentum import Momentum, _Series, effective_trail_arm_pct
+from latbot.basis.momentum import Momentum, _Series
 from latbot.basis.runner import VENUES
 from latbot.basis.scanner import BasisScanner
 from latbot.clock import SimClock
@@ -161,14 +161,15 @@ def _patched_move(self: _Series, now: float, window: float) -> float | None:
     return series_move(self.points, now, window)
 
 
-_ema_cache: dict[tuple[int, int, float], float | None] = {}
+_ema_cache: dict[tuple, float | None] = {}
 
 
 def _fast_ema(points: Any, span_s: float, sample_s: float = 1.0) -> float | None:
     """The strategy EMA, walked on the ring's buffer instead of a Python iterator.
 
     One signal evaluates the EMA several times on the same series. The cache keeps that
-    from repeating the walk; the key includes the length, so a new sample misses.
+    from repeating the walk. The key includes the newest stamp: once the ring is full its
+    length no longer changes, and a length-only key would freeze the 4 h average.
     """
     if span_s <= 0 or sample_s <= 0:
         return None
@@ -176,7 +177,13 @@ def _fast_ema(points: Any, span_s: float, sample_s: float = 1.0) -> float | None
     n = len(points)
     if n < need:
         return None
-    key = (id(points), n, float(span_s))
+    if isinstance(points, Ring):
+        stamp = points.data[-1][0] if points.data else 0.0
+        origin = points.start
+    else:
+        stamp = points[-1][0]
+        origin = 0
+    key = (id(points), n, float(span_s), origin, stamp)
     if key in _ema_cache:
         return _ema_cache[key]
     alpha = 2.0 / (span_s / sample_s + 1.0)
@@ -277,7 +284,10 @@ def _clamp_mid(mom: Momentum, trade: Any, mid: float) -> float:
     if trade.status != "open" or trade.entry_px <= 0 or trade.best_px <= 0:
         return mid
     dist = mom._f("mom_trail_pct", 0.5)
-    arm = effective_trail_arm_pct(mom._f("mom_trail_arm_pct", 1.0), dist, _taker(mom, trade.asset))
+    # looked up on the module so a baseline run with the fee floor disabled clamps at the
+    # same arm ``_manage`` uses. A direct import would keep the raised arm.
+    import latbot.basis.momentum as mom_mod
+    arm = mom_mod.effective_trail_arm_pct(mom._f("mom_trail_arm_pct", 1.0), dist, _taker(mom, trade.asset))
     stop_pct = mom._f("mom_stop_pct", 0.5)
     d = trade.direction
     if d > 0:
@@ -299,6 +309,22 @@ def _clamp_mid(mom: Momentum, trade: Any, mid: float) -> float:
     if px > level:
         return level / (1.0 + HALF_SPREAD)
     return mid
+
+
+def _expire_series(mom: Momentum, scanner: BasisScanner, clock: SimClock, asset: str,
+                   prev_end: int, stale_s: float) -> None:
+    """No book for longer than ``mom_stale_s``: close like the live sampler and drop the series."""
+    pair = scanner._pairs[(VENUE, asset)]
+    pair.books["perp"] = None
+    when = float(prev_end + stale_s + 1.0)
+    clock.set(wall=when, mono=when)
+    for t in _active(mom, asset):
+        mom._manage(t, when)
+    sr = mom._series.get((asset, VENUE))
+    if sr is not None:
+        sr.points = Ring(sr.points.maxlen or 10_000)
+        sr.armed = {1: False, -1: False}
+        sr.last_fresh_mono = None
 
 
 def _taker(mom: Momentum, asset: str) -> float:
@@ -440,26 +466,16 @@ def replay(bars: dict[str, list[Bar]], overrides: dict[str, Any], *, label: str 
                 by_time.setdefault(bar.open_time, {})[asset] = bar
         times = sorted(by_time)
         gaps = 0
-        prev_end: int | None = None
+        last_end: dict[str, int] = {}
+        last_close: dict[str, tuple[float, float]] = {}
         for i, ts in enumerate(times):
-            if prev_end is not None and ts - prev_end > settings.mom_stale_s:
-                gaps += 1
-                # the live sampler drops a venue's series after mom_stale_s without a book
-                for asset in assets:
-                    pair = scanner._pairs[(VENUE, asset)]
-                    saved = pair.books.get("perp")
-                    pair.books["perp"] = None
-                    clock.set(wall=float(prev_end + settings.mom_stale_s + 1), mono=float(prev_end + settings.mom_stale_s + 1))
-                    for t in _active(mom, asset):
-                        mom._manage(t, clock.mono())
-                    sr = mom._series.get((asset, VENUE))
-                    if sr is not None:
-                        sr.points = Ring(sr.points.maxlen or 10_000)
-                        sr.armed = {1: False, -1: False}
-                        sr.last_fresh_mono = None
-                    pair.books["perp"] = saved
             minute = by_time[ts]
             for asset, bar in minute.items():
+                prev = last_end.get(asset)
+                # one symbol can go quiet while the other keeps printing
+                if prev is not None and ts - prev > settings.mom_stale_s:
+                    gaps += 1
+                    _expire_series(mom, scanner, clock, asset, prev, settings.mom_stale_s)
                 if _active(mom, asset):
                     for mono, px in _path(bar):
                         _manage_at(mom, clock, scanner, asset, float(mono), px)
@@ -481,25 +497,22 @@ def replay(bars: dict[str, list[Bar]], overrides: dict[str, Any], *, label: str 
                     _publish(scanner, clock, asset, bar.close, due)
                     for t in pending:
                         mom._manage(t, due)
-            prev_end = ts + BAR_S - 1
+                last_end[asset] = bar.open_time + BAR_S - 1
+                last_close[asset] = (now, bar.close)
             if i and i % 20000 == 0:
                 log.info("%s %s bars", label or "replay", i)
-        # flatten whatever is still open so the study has a full result
-        if times:
-            last = by_time[times[-1]]
-            for asset, bar in last.items():
-                end = float(bar.open_time + BAR_S - 1)
-                _publish(scanner, clock, asset, bar.close, end)
-                for t in _active(mom, asset):
-                    if t.status == "pending":
-                        mom._manage(t, end + settings.basis_latency_ms / 1000.0)
-            mom.close_all("end of data")
-            for asset, bar in last.items():
-                end = float(bar.open_time + BAR_S - 1)
-                _publish(scanner, clock, asset, bar.close, end)
-                for t in list(mom._trades):
-                    if t.asset == asset and t.status in ("open", "closing"):
-                        mom._manage(t, end)
+        # flatten on each symbol's own last close. The merged clock can end on the other symbol.
+        for asset, (end, mid) in last_close.items():
+            _publish(scanner, clock, asset, mid, end)
+            for t in _active(mom, asset):
+                if t.status == "pending":
+                    mom._manage(t, end + settings.basis_latency_ms / 1000.0)
+        mom.close_all("end of data")
+        for asset, (end, mid) in last_close.items():
+            _publish(scanner, clock, asset, mid, end)
+            for t in list(mom._trades):
+                if t.asset == asset and t.status in ("open", "closing"):
+                    mom._manage(t, end)
         meta = {
             "fee_floor": fee_floor,
             "taker_fee": taker,
