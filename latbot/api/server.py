@@ -1303,6 +1303,18 @@ def create_app(ctx: Any, *, config_path: str | os.PathLike[str] | None = None) -
             log.exception("basis close failed")
             return _error(500, "basis close failed")
 
+    @app.post("/api/basis/copy")
+    async def api_basis_copy(body: dict[str, Any] = Body(...)) -> JSONResponse:
+        """Queue one leader event for the copy strategy.  Does not place an order by itself."""
+        basis = getattr(ctx, "basis", None)
+        if basis is None or not hasattr(basis, "ingest_copy"):
+            return _error(409, "the basis module is not running")
+        try:
+            return _json({"ok": True, **basis.ingest_copy(body)})
+        except Exception:  # noqa: BLE001
+            log.exception("copy event failed")
+            return _error(500, "copy event failed")
+
     @app.post("/api/basis/open")
     async def api_basis_open(body: dict[str, Any] = Body(...)) -> JSONResponse:
         """Owner's button: lift the pause and open, now, what passes the strategy's own rules (virtual)."""

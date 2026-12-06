@@ -337,7 +337,7 @@
         <h3 class="diag-title keep-case">History · what the bot did, day by day (finished trades, after fees)</h3>
         <div class="table-wrap">
           <table class="table" id="history-days-table">
-            <thead><tr><th>Day</th><th class="num">Funding between exchanges</th><th class="num">Momentum</th><th class="num">Funding carry</th><th class="num">Trades (in plus)</th><th class="num">Result of the day</th></tr></thead>
+            <thead><tr><th>Day</th><th class="num">Funding between exchanges</th><th class="num">Momentum</th><th class="num">Copy</th><th class="num">Mean reversion</th><th class="num">Funding carry</th><th class="num">Trades (in plus)</th><th class="num">Result of the day</th></tr></thead>
             <tbody id="history-days"></tbody>
           </table>
         </div>
@@ -386,6 +386,46 @@
           <table class="table" id="mom-trades-table">
             <thead><tr><th>Signal</th><th>Coin</th><th>Side</th><th>Venue</th><th>Status</th><th class="num">Move 15 m / 1 h</th><th class="num">Position size</th><th class="num">Entry price</th><th class="num">Exit price</th><th class="num">Fees</th><th class="num">Result</th><th class="num">On Bybit Demo</th><th>Exit reason</th></tr></thead>
             <tbody id="mom-trades"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="diag-grid">
+        <div class="diag-block">
+          <h3 class="diag-title">COPY · mirror a leader you supply (virtual book, separate from momentum)</h3>
+          <table class="table table-compact"><tbody id="copy-stats"></tbody></table>
+        </div>
+        <div class="diag-block">
+          <h3 class="diag-title keep-case">Copy on the Bybit DEMO account (real orders, demo money, off unless copy_demo_enabled)</h3>
+          <table class="table table-compact"><tbody id="copy-demo"></tbody></table>
+        </div>
+      </div>
+      <div class="diag-block">
+        <h3 class="diag-title">COPY · virtual trades</h3>
+        <div class="table-wrap">
+          <table class="table" id="copy-trades-table">
+            <thead><tr><th>Signal</th><th>Coin</th><th>Side</th><th>Leader</th><th>Status</th><th class="num">Leader price</th><th class="num">Entry</th><th class="num">Exit</th><th class="num">Fees</th><th class="num">Result</th><th class="num">On Bybit Demo</th><th>Exit reason</th></tr></thead>
+            <tbody id="copy-trades"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="diag-grid">
+        <div class="diag-block">
+          <h3 class="diag-title">MEAN REVERSION · fade a stretch of the 1h / 2h average after it turns</h3>
+          <table class="table table-compact"><tbody id="mr-stats"></tbody></table>
+        </div>
+        <div class="diag-block">
+          <h3 class="diag-title">MEAN REVERSION · where price sits</h3>
+          <table class="table table-compact"><tbody id="mr-status"></tbody></table>
+          <h3 class="diag-title keep-case" style="margin-top:16px">Mean reversion on the Bybit DEMO account (off unless mr_demo_enabled)</h3>
+          <table class="table table-compact"><tbody id="mr-demo"></tbody></table>
+        </div>
+      </div>
+      <div class="diag-block">
+        <h3 class="diag-title">MEAN REVERSION · virtual trades</h3>
+        <div class="table-wrap">
+          <table class="table" id="mr-trades-table">
+            <thead><tr><th>Signal</th><th>Coin</th><th>Side</th><th>Venue</th><th>Status</th><th class="num">Deviation</th><th class="num">Entry</th><th class="num">Exit</th><th class="num">Fees</th><th class="num">Result</th><th class="num">On Bybit Demo</th><th>Exit reason</th></tr></thead>
+            <tbody id="mr-trades"></tbody>
           </table>
         </div>
       </div>

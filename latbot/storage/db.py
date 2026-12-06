@@ -86,6 +86,22 @@ CREATE TABLE IF NOT EXISTS momentum_trades (
 );
 CREATE INDEX IF NOT EXISTS ix_momentum_signal ON momentum_trades(opened_ts);
 
+CREATE TABLE IF NOT EXISTS copy_trades (
+    id TEXT PRIMARY KEY,
+    opened_ts REAL,
+    closed_ts REAL,
+    json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_copy_signal ON copy_trades(opened_ts);
+
+CREATE TABLE IF NOT EXISTS meanrev_trades (
+    id TEXT PRIMARY KEY,
+    opened_ts REAL,
+    closed_ts REAL,
+    json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_meanrev_signal ON meanrev_trades(opened_ts);
+
 CREATE TABLE IF NOT EXISTS xfund_trades (
     id TEXT PRIMARY KEY,
     opened_ts REAL,
@@ -577,6 +593,30 @@ class Database:
     def list_momentum_trades(self, limit: int = 200) -> list[dict[str, Any]]:
         """Newest first."""
         return self._json_rows("SELECT json FROM momentum_trades ORDER BY opened_ts DESC LIMIT ?", (int(limit),))
+
+    def save_copy_trade(self, row: dict[str, Any]) -> None:
+        self._save_json_trade("copy_trades", row)
+
+    def list_copy_trades(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Newest first."""
+        return self._json_rows("SELECT json FROM copy_trades ORDER BY opened_ts DESC LIMIT ?", (int(limit),))
+
+    def save_meanrev_trade(self, row: dict[str, Any]) -> None:
+        self._save_json_trade("meanrev_trades", row)
+
+    def list_meanrev_trades(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Newest first."""
+        return self._json_rows("SELECT json FROM meanrev_trades ORDER BY opened_ts DESC LIMIT ?", (int(limit),))
+
+    def _save_json_trade(self, table: str, row: dict[str, Any]) -> None:
+        if table not in ("copy_trades", "meanrev_trades"):
+            raise ValueError(table)
+        with self._lock:
+            self._conn.execute(
+                f"INSERT INTO {table} (id, opened_ts, closed_ts, json) VALUES (?, ?, ?, ?) "
+                f"ON CONFLICT(id) DO UPDATE SET opened_ts=excluded.opened_ts, closed_ts=excluded.closed_ts, json=excluded.json",
+                (str(row["id"]), row.get("signal_ts"), row.get("closed_ts"), json.dumps(row, ensure_ascii=False, default=str)),
+            )
 
     def save_xfund_trade(self, row: dict[str, Any]) -> None:
         with self._lock:

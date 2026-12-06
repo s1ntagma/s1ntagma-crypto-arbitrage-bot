@@ -21,6 +21,8 @@ from ..models import BookLevel, ExchangeRole, OrderBook
 from .scanner import BasisScanner
 from .momentum import Momentum
 from .xfund import FundingArb
+from .copytrade import CopyTrading
+from .meanrev import MeanReversion
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +61,7 @@ def venue_quote(venue: str) -> str:
     return VENUES[venue][4] if venue in VENUES else PERP_ONLY_VENUES[venue][3]
 
 
-STRATEGIES = ("xfund", "momentum", "carry", "signals")
+STRATEGIES = ("xfund", "momentum", "carry", "signals", "copy", "meanrev")
 _PAUSED_KEY = "basis_paused"
 _ARCHIVED_FLAG = "basis_signals_archived_v1"
 
@@ -131,10 +133,21 @@ class BasisRunner:
         self.scanner = BasisScanner(settings, clock, db=db)
         self.xfund = FundingArb(self.scanner, settings, clock, db=db)  # cross-venue funding on the same data
         self.momentum = Momentum(self.scanner, settings, clock, db=db)  # BTC / ETH momentum on the perp books
+        self.copy = CopyTrading(self.scanner, settings, clock, db=db)  # leader events you supply, own paper book
+        self.meanrev = MeanReversion(self.scanner, settings, clock, db=db)  # fade a stretch after it turns
+        self.copy_demo: Any | None = None
+        self.meanrev_demo: Any | None = None
         if risk is not None:
             from .demo_exec import MomentumDemo
+            from .demo_mirror import StrategyDemo
 
             self.demo = MomentumDemo(self.momentum, settings, clock, risk, demo_creds, key_report=demo_key_report)
+            self.copy_demo = StrategyDemo(
+                self.copy, settings, clock, risk, demo_creds, enabled_key="copy_demo_enabled",
+                notional_key="copy_demo_notional_quote", cid_prefix="cp", label="copy", key_report=demo_key_report)
+            self.meanrev_demo = StrategyDemo(
+                self.meanrev, settings, clock, risk, demo_creds, enabled_key="mr_demo_enabled",
+                notional_key="mr_demo_notional_quote", cid_prefix="mr", label="meanrev", key_report=demo_key_report)
         self._db = db
         self.paused: dict[str, bool] = {k: False for k in STRATEGIES}
         self._load_paused()
@@ -190,8 +203,9 @@ class BasisRunner:
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self, wait_s: float = 120.0) -> None:
-        if self.demo is not None:  # at once: its status must not wait for the venues below
-            self._tasks.append(asyncio.create_task(self._demo_loop(), name="basis-momentum-demo"))
+        if self.demo is not None or self.copy_demo is not None or self.meanrev_demo is not None:
+            # at once: status must not wait for the venues below.  Demo adapters only; no live host.
+            self._tasks.append(asyncio.create_task(self._demo_loop(), name="basis-demo"))
         assets = self.assets
         waited = 0.0
         while not assets and self._asset_source is not None and waited < wait_s:
@@ -279,8 +293,9 @@ class BasisRunner:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
         stops = [a.stop() for legs in self.legs.values() for a in legs.values() if hasattr(a, "stop")]
-        if self.demo is not None:
-            stops.append(self.demo.stop())
+        for mirror in (self.demo, self.copy_demo, self.meanrev_demo):
+            if mirror is not None:
+                stops.append(mirror.stop())
         await asyncio.gather(*stops, return_exceptions=True)
         self.scanner.flush()
 
@@ -305,23 +320,32 @@ class BasisRunner:
                 self.scanner.tick()
                 self.xfund.tick()
                 self.momentum.tick()
+                self.copy.tick()
+                self.meanrev.tick()
             except Exception:  # noqa: BLE001
                 log.exception("basis tick failed")
             await asyncio.sleep(_TICK_S)
 
+    def _mirrors(self) -> list[Any]:
+        return [m for m in (self.demo, self.copy_demo, self.meanrev_demo) if m is not None]
+
     async def _demo_loop(self) -> None:
-        await self.demo.start()
+        mirrors = self._mirrors()
+        await asyncio.gather(*(m.start() for m in mirrors))
         last_try = self._clock.mono()
         while True:
             try:
-                if not self.demo._ready and not self.demo._precheck() and self._clock.mono() - last_try >= 60.0:
-                    last_try = self._clock.mono()  # a failed connection (network, exchange) is tried again
-                    await self.demo.start()
-                await self.demo.step()
+                if self._clock.mono() - last_try >= 60.0:
+                    last_try = self._clock.mono()
+                    for m in mirrors:
+                        if not m._ready and not m._precheck():
+                            await m.start()  # a failed connection (network, exchange) is tried again
+                for m in mirrors:
+                    await m.step()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
-                log.exception("momentum demo step failed")
+                log.exception("demo step failed")
             await asyncio.sleep(0.5)
 
     async def poll_funding_once(self) -> int:
@@ -408,6 +432,8 @@ class BasisRunner:
     def _apply_paused(self) -> None:
         self.xfund.paused = self.paused["xfund"]
         self.momentum.paused = self.paused["momentum"]
+        self.copy.paused = self.paused["copy"]
+        self.meanrev.paused = self.paused["meanrev"]
         self.scanner.paused = {"carry": self.paused["carry"], "signals": self.paused["signals"]}
 
     def _load_paused(self) -> None:
@@ -445,18 +471,28 @@ class BasisRunner:
         except Exception:  # noqa: BLE001
             log.exception("basis: archive of the signal pairs failed")
 
+    def ingest_copy(self, raw: Any) -> dict[str, Any]:
+        """Queue one leader event.  Paper only until a demo mirror (still demo-only) copies a fill."""
+        return self.copy.ingest(raw)
+
     def open_now(self, strategy: str) -> dict[str, Any]:
         """Owner's button: lift the pause and open, now, what passes the strategy's own rules."""
         if strategy == "all":
-            names = [s for s in ("xfund", "momentum", "carry")]
+            names = [s for s in ("xfund", "momentum", "carry", "copy", "meanrev")]
             return {"results": {s: self.open_now(s) for s in names}}
         self._set_paused(strategy, False)
         if strategy == "xfund":
             res = self.xfund.open_now()
         elif strategy == "momentum":
             res = self.momentum.open_now()
-        else:
+        elif strategy == "copy":
+            res = self.copy.open_now()
+        elif strategy == "meanrev":
+            res = self.meanrev.open_now()
+        elif strategy in ("carry", "signals"):
             res = self.scanner.open_now(carry=strategy == "carry")
+        else:
+            raise ValueError(f"unknown strategy {strategy!r}")
         log.info("basis: owner pressed open for %s: %s", strategy, res.get("reason"))
         return {**res, "paused": False}
 
@@ -471,8 +507,14 @@ class BasisRunner:
             n = self.xfund.close_all(reason)
         elif strategy == "momentum":
             n = self.momentum.close_all(reason)
-        else:
+        elif strategy == "copy":
+            n = self.copy.close_all(reason)
+        elif strategy == "meanrev":
+            n = self.meanrev.close_all(reason)
+        elif strategy in ("carry", "signals"):
             n = self.scanner.close_all(carry=strategy == "carry", reason=reason)
+        else:
+            raise ValueError(f"unknown strategy {strategy!r}")
         log.info("basis: owner closed %d open position(s) of %s; new entries paused", n, strategy)
         return {"closed": n, "paused": True}
 
@@ -489,6 +531,10 @@ class BasisRunner:
                  for t in self.xfund._trades if t.status in done]
         rows += [("momentum", t.asset, t.closed_ts or t.signal_ts, t.net_quote if t.status == "closed" else None)
                  for t in self.momentum._trades if t.status in ("closed", "no_data", "abandoned")]
+        rows += [("copy", t.asset, t.closed_ts or t.signal_ts, t.net_quote if t.status == "closed" else None)
+                 for t in self.copy._trades if t.status in ("closed", "no_data", "abandoned")]
+        rows += [("meanrev", t.asset, t.closed_ts or t.signal_ts, t.net_quote if t.status == "closed" else None)
+                 for t in self.meanrev._trades if t.status in ("closed", "no_data", "abandoned")]
         rows += [("carry", t.asset, t.closed_ts or t.signal_ts, t.net_quote)
                  for t in self.scanner._trades if t.trigger == "carry" and t.status in done]
         return {**group_history(rows), "archive": self.scanner.archive()}
@@ -497,8 +543,11 @@ class BasisRunner:
         """One plus / minus number per strategy (finished trades + open positions if closed now) and the
         total of the strategies that are in use (a switched-off one stays visible, outside the total)."""
         parts = {"xfund": self.xfund.balance(), "momentum": self.momentum.balance(),
-                 "carry": self.scanner.balance(carry=True), "signals": self.scanner.balance(carry=False)}
+                 "carry": self.scanner.balance(carry=True), "signals": self.scanner.balance(carry=False),
+                 "copy": self.copy.balance(), "meanrev": self.meanrev.balance()}
         parts["signals"]["switched_off"] = not bool(getattr(self._settings, "basis_train_all_signals", False))
+        parts["copy"]["switched_off"] = not self.copy.enabled
+        parts["meanrev"]["switched_off"] = not self.meanrev.enabled
         for name, p in parts.items():
             p["in_total"] = not p.get("switched_off", False)
             p["paused"] = self.paused[name]
@@ -524,6 +573,12 @@ class BasisRunner:
             "momentum_demo": self.demo.status() if self.demo is not None else None,
             "momentum": {"stats": self.momentum.stats(), "status": self.momentum.status(),
                          "trades": self.momentum.trades(100)},
+            "copy_demo": self.copy_demo.status() if self.copy_demo is not None else None,
+            "copy": {"stats": self.copy.stats(), "trades": self.copy.trades(100),
+                     "limitations": self.copy.limitations()},
+            "meanrev_demo": self.meanrev_demo.status() if self.meanrev_demo is not None else None,
+            "meanrev": {"stats": self.meanrev.stats(), "status": self.meanrev.status(),
+                        "trades": self.meanrev.trades(100)},
             "history": {f"{p['venue']}:{p['asset']}": self.scanner.history(p["venue"], p["asset"], history_limit)
                         for p in pairs},
             "settings": {k: getattr(self._settings, k) for k in (
@@ -542,7 +597,17 @@ class BasisRunner:
                 "mom_htf_enabled", "mom_htf_ema_s", "mom_htf_min_sep_pct",
                 "mom_vol_enabled", "mom_vol_lookback_s", "mom_vol_exclude_s", "mom_vol_bucket_s",
                 "mom_vol_min_pct", "mom_max_hold_s", "mom_cooldown_s", "mom_demo_enabled",
-                "mom_demo_notional_quote")},
+                "mom_demo_notional_quote",
+                "copy_enabled", "copy_leader_id", "copy_source", "copy_source_path", "copy_venue", "copy_assets",
+                "copy_sizing", "copy_notional_quote", "copy_equity_ratio", "copy_max_notional_quote",
+                "copy_max_exposure_quote", "copy_max_leverage", "copy_max_slippage_pct", "copy_max_signal_age_s",
+                "copy_stop_pct", "copy_max_hold_s", "copy_paper_balance_quote", "copy_demo_enabled",
+                "copy_demo_notional_quote",
+                "mr_enabled", "mr_assets", "mr_venues", "mr_notional_quote", "mr_use_1h", "mr_use_2h",
+                "mr_fast_s", "mr_slow_s", "mr_dev_pct", "mr_turn_window_s", "mr_turn_pct", "mr_exit_band_pct",
+                "mr_stop_pct", "mr_max_hold_s", "mr_cooldown_s", "mr_trend_s", "mr_trend_block_pct",
+                "mr_vol_enabled", "mr_vol_max_pct", "mr_paper_balance_quote", "mr_demo_enabled",
+                "mr_demo_notional_quote", "mr_cost_multiple")},
         }
 
 

@@ -482,7 +482,7 @@ async def test_runner_opens_and_closes_all_strategies_and_reports_the_history(tm
     res = r.close_all("all")
     assert res["paused"] and all(r.paused[k] for k in ("xfund", "momentum", "carry", "signals"))
     res = r.open_now("all")
-    assert set(res["results"]) == {"xfund", "momentum", "carry"} and not r.paused["xfund"] and not r.paused["momentum"]
+    assert set(res["results"]) == {"xfund", "momentum", "carry", "copy", "meanrev"} and not r.paused["xfund"] and not r.paused["momentum"]
     assert all("reason" in v for v in res["results"].values())
     with pytest.raises(ValueError):
         r.open_now("nothing")
