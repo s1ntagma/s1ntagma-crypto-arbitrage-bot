@@ -25,8 +25,11 @@ assumptions are not changed here.
 
 Sizing is ``fixed`` (``copy_notional_quote``) or ``equity_ratio``:
 ``leader_notional * (paper equity / leader equity) * copy_equity_ratio``.  The result is then cut
-by ``copy_max_notional_quote``, by ``copy_max_exposure_quote``, and by ``copy_max_leverage`` (a
-leader at 10x with a cap of 2x is copied at 2/10 of the size).  The paper book starts at
+by ``copy_max_notional_quote``, by the stricter of ``copy_max_exposure_quote`` and
+``copy_max_exposure_pct`` percent of paper equity (start cash + closed result + open mark), and by
+``copy_max_leverage`` (a leader at 10x with a cap of 2x is copied at 2/10 of the size).  An order
+that would break either exposure cap is rejected whole; it is not cut down to the remaining room.
+The paper book starts at
 ``copy_paper_balance_quote`` and is not Momentum's book.  ``copy_stop_pct`` (0 = off) exits even
 if the leader has not.  Already-open leader positions are not backfilled: only events that arrive
 while this process is running.
@@ -208,6 +211,7 @@ class CopyTrade:
     leader_px: float
     target_qty: float
     size_scale: float = 1.0
+    reserved_quote: float = 0.0  # notional accepted at the signal, counted until the fill replaces it
     status: str = "pending"
     opened_ts: float | None = None
     closed_ts: float | None = None
@@ -305,7 +309,37 @@ class CopyTrading:
         return self._f("copy_paper_balance_quote", 1000.0) + b["closed_quote"] + b["open_quote"]
 
     def _in_use(self) -> float:
-        return sum(t.qty * t.entry_px for t in self._trades if t.status in _ACTIVE and t.entry_px)
+        """Open copied notional, plus the size of an entry already accepted but not filled yet.
+
+        A second signal in the same pass must see the first, or two events could each pass a cap
+        that only one of them fits under.
+        """
+        total = 0.0
+        for t in self._trades:
+            if t.status == "pending":
+                total += float(getattr(t, "reserved_quote", 0.0) or 0.0)
+            elif t.status in ("open", "closing") and t.entry_px:
+                total += t.qty * t.entry_px
+        return total
+
+    def _exposure_block(self, notional: float) -> str:
+        """Empty when ``notional`` still fits.  The tighter of the USDT cap and the equity percent wins.
+
+        The percent is of paper equity (``copy_paper_balance_quote`` plus closed results plus the
+        open mark), the same figure ``balance()["paper_equity_quote"]`` reports.  The order is
+        refused whole; nothing is resized to squeeze into the remaining room.
+        """
+        projected = self._in_use() + notional
+        equity = self._paper_equity()
+        pct = self._f("copy_max_exposure_pct", 60.0)
+        pct_limit = equity * pct / 100.0
+        abs_limit = self._f("copy_max_exposure_quote", 300.0)
+        if projected <= min(pct_limit, abs_limit) + 1e-9:
+            return ""
+        if pct_limit <= abs_limit:
+            return (f"open exposure {projected:.2f} would pass {pct:g}% of paper equity "
+                    f"({pct_limit:.2f})")
+        return f"open exposure would pass {abs_limit:g}"
 
     def _book(self, asset: str, now: float) -> tuple[Any, Any] | tuple[None, None]:
         p = self.sc._pairs.get((self._venue(), asset))
@@ -385,14 +419,15 @@ class CopyTrading:
         if notional > free + 1e-9:
             self._skip(f"{ev.asset}: paper free ${free:.0f} is below the ${notional:.0f} order")
             return
-        if self._in_use() + notional > self._f("copy_max_exposure_quote", 300.0) + 1e-9:
-            self._skip(f"{ev.asset}: open exposure would pass {self._f('copy_max_exposure_quote', 300.0):g}")
+        block = self._exposure_block(notional)
+        if block:
+            self._skip(f"{ev.asset}: {block}")
             return
         direction = 1 if ev.side == "long" else -1
         t = CopyTrade(
             id=f"copy-{ev.asset}-{ev.event_id}"[:80], asset=ev.asset, venue=self._venue(), direction=direction,
             signal_ts=self._clock.wall(), leader_id=ev.leader_id, event_id=ev.event_id, leader_px=ev.price,
-            target_qty=notional / b.mid, size_scale=scale)
+            target_qty=notional / b.mid, size_scale=scale, reserved_quote=notional)
         t.due_mono = now + self._f("basis_latency_ms", 300.0) / 1000.0
         self._trades.append(t)
         del self._trades[:-_KEEP]

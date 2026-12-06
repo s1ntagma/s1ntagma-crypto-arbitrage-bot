@@ -1848,6 +1848,7 @@
           ? 'equity ratio ' + num(cfg0.copy_equity_ratio) + ' (leader notional × your paper equity / leader equity)'
           : 'fixed $' + num(cfg0.copy_notional_quote).toFixed(0)],
         ['Caps', 'per trade $' + num(cfg0.copy_max_notional_quote).toFixed(0) + ' · open $' + num(cfg0.copy_max_exposure_quote).toFixed(0)
+          + ' or ' + num(cfg0.copy_max_exposure_pct) + '% of paper equity, whichever is lower'
           + ' · leverage ' + num(cfg0.copy_max_leverage) + 'x · slip ' + num(cfg0.copy_max_slippage_pct) + '% · age ' + num(cfg0.copy_max_signal_age_s) + 's · stop ' + num(cfg0.copy_stop_pct) + '%'],
         ['Paper book', '$' + num(cfg0.copy_paper_balance_quote).toFixed(0) + ' starting cash, this strategy only'],
         ['Trades closed / open', (cs2.closed || 0) + ' / ' + (cs2.open || 0)],

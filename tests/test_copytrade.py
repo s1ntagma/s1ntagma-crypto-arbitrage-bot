@@ -23,6 +23,7 @@ def test_defaults_stay_off_and_paper():
     assert s.copy_enabled is False and s.copy_demo_enabled is False
     assert s.copy_sizing == "fixed" and s.copy_notional_quote == 100.0
     assert s.copy_max_leverage == 2.0 and s.copy_max_exposure_quote == 300.0
+    assert s.copy_max_exposure_pct == 60.0
     assert s.paper_mode is True and s.live_mode is False
     assert "no follower API" in LIMITATIONS
 
@@ -112,6 +113,38 @@ def test_stale_slippage_wrong_leader_and_duplicates_are_not_copied():
     c.fire(ev)
     c.fire(dict(ev))  # same event id
     assert len(c.ct.trades()) == 1
+
+
+def test_open_exposure_stops_at_60_percent_of_paper_equity():
+    """The percent is of paper equity.  Exactly 60% is taken; 0.01 over is refused whole, not resized."""
+    room = dict(copy_paper_balance_quote=1000.0, copy_max_exposure_pct=60.0,
+                copy_max_exposure_quote=10_000.0, copy_max_notional_quote=10_000.0)
+    exact = C(**room, copy_notional_quote=600.0)
+    exact.quote(100)
+    exact.fire(exact.event(price=100))
+    assert len(exact.ct.trades()) == 1 and exact.ct.trades()[0]["status"] == "open"
+    assert exact.ct.balance()["paper_equity_quote"] > 0
+
+    over = C(**room, copy_notional_quote=600.01)
+    over.quote(100)
+    over.fire(over.event(price=100))
+    assert over.ct.trades() == []
+    assert over.ct.stats()["last_skips"][-1] == "BTC: open exposure 600.01 would pass 60% of paper equity (600.00)"
+
+    both = C(**room, copy_notional_quote=400.0)
+    both.quote(100)
+    both.fire(both.event(price=100))
+    both.quote(50, "ETH")
+    both.fire(both.event(asset="ETH", price=50))
+    assert [t["asset"] for t in both.ct.trades()] == ["BTC"]
+    assert "60% of paper equity" in both.ct.stats()["last_skips"][-1]
+    both.clock.advance(1)
+    both.quote(100)
+    both.fire(both.event(action="close", side="", price=100))
+    assert both.ct.trades()[0]["status"] == "closed"
+    both.quote(50, "ETH")
+    both.fire(both.event(asset="ETH", price=50))
+    assert [(t["asset"], t["status"]) for t in both.ct.trades()] == [("ETH", "open"), ("BTC", "closed")]
 
 
 def test_exposure_cap_and_the_stop_override():

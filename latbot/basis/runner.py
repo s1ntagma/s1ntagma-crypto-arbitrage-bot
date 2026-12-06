@@ -600,7 +600,7 @@ class BasisRunner:
                 "mom_demo_notional_quote",
                 "copy_enabled", "copy_leader_id", "copy_source", "copy_source_path", "copy_venue", "copy_assets",
                 "copy_sizing", "copy_notional_quote", "copy_equity_ratio", "copy_max_notional_quote",
-                "copy_max_exposure_quote", "copy_max_leverage", "copy_max_slippage_pct", "copy_max_signal_age_s",
+                "copy_max_exposure_quote", "copy_max_exposure_pct", "copy_max_leverage", "copy_max_slippage_pct", "copy_max_signal_age_s",
                 "copy_stop_pct", "copy_max_hold_s", "copy_paper_balance_quote", "copy_demo_enabled",
                 "copy_demo_notional_quote",
                 "mr_enabled", "mr_assets", "mr_venues", "mr_notional_quote", "mr_use_1h", "mr_use_2h",

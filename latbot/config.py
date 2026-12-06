@@ -382,6 +382,7 @@ class Settings:
     copy_equity_ratio: float = 1.0  # leader notional * (paper equity / leader equity) * this
     copy_max_notional_quote: float = 100.0
     copy_max_exposure_quote: float = 300.0  # open paper notional, this strategy only
+    copy_max_exposure_pct: float = 60.0  # open notional may not exceed this % of paper equity; the lower of the two caps wins
     copy_max_leverage: float = 2.0  # a leader above this is copied smaller, not at their leverage
     copy_max_slippage_pct: float = 0.5  # drop the event when the mid is this far from the leader's fill
     copy_max_signal_age_s: float = 3.0
@@ -832,6 +833,7 @@ class Settings:
         self.copy_equity_ratio = max(0.0, float(self.copy_equity_ratio))
         self.copy_max_notional_quote = max(1.0, float(self.copy_max_notional_quote))
         self.copy_max_exposure_quote = max(1.0, float(self.copy_max_exposure_quote))
+        self.copy_max_exposure_pct = min(100.0, max(0.0, float(self.copy_max_exposure_pct)))
         self.copy_max_leverage = max(1.0, float(self.copy_max_leverage))
         self.copy_max_slippage_pct = max(0.0, float(self.copy_max_slippage_pct))
         self.copy_max_signal_age_s = max(0.0, float(self.copy_max_signal_age_s))
