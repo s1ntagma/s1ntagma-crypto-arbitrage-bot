@@ -1763,6 +1763,11 @@
       var pctx = function (v, n) { return v == null ? '—' : (num(v) * 100).toFixed(n || 0) + '%'; };
       kvRows($('mom-stats'), [
         ['Position size per trade', '$' + num(cfg0.mom_notional_quote).toFixed(0) + ' (1x, setting mom_notional_quote)'],
+        ['Entry', (cfg0.mom_entry_mode || 'breakout')
+          + (cfg0.mom_htf_enabled ? ' · higher-timeframe EMA on' : ' · higher-timeframe EMA off')
+          + (cfg0.mom_vol_enabled ? ' · volatility floor on' : ' · volatility floor off')],
+        ['Trailing stop', (cfg0.mom_trail_arm_pct == null ? '—' : num(cfg0.mom_trail_arm_pct).toFixed(2) + '% profit to arm')
+          + ' · ' + (cfg0.mom_trail_pct == null ? '—' : num(cfg0.mom_trail_pct).toFixed(2) + '% from the best price')],
         ['Trades closed / open', (ms.closed || 0) + ' / ' + (ms.open || 0)],
         ['Win rate', pctx(ms.win_rate)],
         ['Avg NET per trade (after fees)', ms.avg_net_pct == null ? '—' : pct4(ms.avg_net_pct)],
@@ -1776,8 +1781,11 @@
       ]);
       kvRows($('mom-status'), (mo.status || []).map(function (st) {
         var warm = st.move_window_pct == null ? ' (warming up: ' + Math.round(num(st.series_s) / 60) + ' min of data)' : '';
+        var htf = !st.htf_enabled ? ' · HTF off' : (st.htf_sep_pct == null ? ' · HTF warming up' : ' · HTF ' + pct4(st.htf_sep_pct));
+        var vol = !st.vol_enabled ? ' · vol off' : (st.vol_pct == null ? ' · vol warming up' : ' · vol ' + pct4(st.vol_pct));
         return [st.asset + (st.venue ? ' @ ' + st.venue : ''),
           '15 m ' + pct4(st.move_window_pct) + ' · 1 h ' + pct4(st.move_trend_pct) + warm +
+          (st.entry_mode ? ' · ' + st.entry_mode : '') + htf + vol +
           (num(st.cooldown_s) > 0 ? ' · cooldown ' + Math.round(num(st.cooldown_s) / 60) + ' min' : '') +
           ' · venues ready ' + (st.warm_venues || 0) + ' of ' + (st.venues || 0)];
       }));

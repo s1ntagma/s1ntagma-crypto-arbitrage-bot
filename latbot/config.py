@@ -228,7 +228,7 @@ DEFAULT_EXCHANGES: list[ExchangeConfig] = [
 # Runtime settings (public, user-tunable)
 # --------------------------------------------------------------------------- #
 # Bumped when a saved config.json needs a one-time upgrade (see Settings._migrate).
-CONFIG_VERSION = 12
+CONFIG_VERSION = 13
 BASIS_TOP_VENUES = ("binance", "okx", "bybit", "mexc", "gate", "bitget")
 _OLD_BASIS_VENUES = ["okx", "bybit", "htx", "kraken"]
 
@@ -342,7 +342,26 @@ class Settings:
     mom_trend_s: float = 3600.0  # and the move over this longer window ...
     mom_trend_pct: float = 0.3  # ... at least this %, same direction
     mom_stop_pct: float = 0.5  # hard stop against the entry price
-    mom_trail_pct: float = 0.4  # trailing stop from the best price since the entry
+    mom_trail_pct: float = 0.5  # trailing stop: distance from the best price (was 0.4, which locked ~0)
+    mom_trail_arm_pct: float = 1.0  # arm the trail only after this much profit; raised further when
+    # the stop at that moment would not clear the round-trip taker fee (momentum.effective_trail_arm_pct)
+    mom_entry_mode: str = "breakout"  # breakout: enter on the move; pullback: enter after a retrace
+    mom_pullback_pct: float = 0.30  # pullback mode: retrace from the window extreme at least this %
+    mom_pullback_max_pct: float = 0.80  # ... and at most this % (deeper than this, the move failed)
+    mom_pullback_resume_pct: float = 0.15  # ... then a turn back of this % confirms the entry
+    # Higher-timeframe trend. An EMA of the mid, not another raw return: the 15 m / 1 h returns already
+    # exist, and a single spike flipping into or out of a window would reverse a 4 h return. Price has to
+    # be on the trend side of the average (long above, short below) or the entry is skipped.
+    mom_htf_enabled: bool = True
+    mom_htf_ema_s: float = 14400.0  # 4 h span, the next timeframe above mom_trend_s (1 h)
+    mom_htf_min_sep_pct: float = 0.0  # minimum price-vs-EMA separation in the trade direction (0 = strictly beyond)
+    # Background volatility, measured on the hour BEFORE the entry window so the spike itself cannot
+    # qualify a dead market. Mean absolute move per bucket; below mom_vol_min_pct the entry is skipped.
+    mom_vol_enabled: bool = True
+    mom_vol_lookback_s: float = 3600.0
+    mom_vol_exclude_s: float = 900.0  # drop the most recent entry window from the background
+    mom_vol_bucket_s: float = 60.0
+    mom_vol_min_pct: float = 0.04  # average |1-minute move|; ~quiet-BTC, blocks a stuck mid
     mom_max_hold_s: float = 3600.0
     mom_cooldown_s: float = 900.0  # no new entry on the coin this long after an exit
     # the same momentum positions with REAL orders on the Bybit DEMO account (demo money; basis/demo_exec.py)
@@ -589,6 +608,16 @@ class Settings:
             if float(data.get("min_target_volume_quote", 100_000.0)) == 100_000.0:
                 data["min_target_volume_quote"] = 500_000.0
             data["min_net_pct_show"] = 0.1
+        if version < 13:
+            # the 0.4 % trail armed at +0.4 % and closed on top of the fees. Only the old default is
+            # moved; a trail the owner set himself stays, and the fee floor in momentum.py still applies.
+            try:
+                trail = float(data.get("mom_trail_pct", 0.4))
+            except (TypeError, ValueError):
+                trail = None
+            if trail is not None and abs(trail - 0.4) < 1e-9 and "mom_trail_arm_pct" not in data:
+                data["mom_trail_pct"] = 0.5
+                data["mom_trail_arm_pct"] = 1.0
         if version < 12:
             data["mom_demo_enabled"] = True  # owner (2026-11-11): momentum on the Bybit Demo account
         if version < 11:
@@ -720,6 +749,21 @@ class Settings:
             raise ValueError("paper_engine must be 'internal' or 'bybit_demo'")
         if self.exit_on_timeout not in ("market", "hold"):
             raise ValueError("exit_on_timeout must be 'market' or 'hold'")
+        mode = str(self.mom_entry_mode or "").strip().lower()
+        if mode not in ("breakout", "pullback"):
+            raise ValueError("mom_entry_mode must be 'breakout' or 'pullback'")
+        self.mom_entry_mode = mode
+        self.mom_trail_pct = min(50.0, max(0.01, float(self.mom_trail_pct)))
+        self.mom_trail_arm_pct = min(50.0, max(0.0, float(self.mom_trail_arm_pct)))
+        self.mom_pullback_pct = max(0.0, float(self.mom_pullback_pct))
+        self.mom_pullback_max_pct = max(float(self.mom_pullback_max_pct), self.mom_pullback_pct)
+        self.mom_pullback_resume_pct = max(0.0, float(self.mom_pullback_resume_pct))
+        self.mom_htf_ema_s = max(1.0, float(self.mom_htf_ema_s))
+        self.mom_htf_min_sep_pct = max(0.0, float(self.mom_htf_min_sep_pct))
+        self.mom_vol_lookback_s = max(1.0, float(self.mom_vol_lookback_s))
+        self.mom_vol_exclude_s = max(0.0, float(self.mom_vol_exclude_s))
+        self.mom_vol_bucket_s = max(1.0, float(self.mom_vol_bucket_s))
+        self.mom_vol_min_pct = max(0.0, float(self.mom_vol_min_pct))
         if self.live_mode and self.paper_mode:
             # paper wins; live requires explicitly turning paper off
             self.live_mode = False
