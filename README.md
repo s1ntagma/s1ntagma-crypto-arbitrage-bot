@@ -503,6 +503,27 @@ Bybit настоящим рыночным ордером на вечном фь�
 Чтобы демо торговало, подними в настройках капитал (`total_capital_quote`) до суммы демо-счёта или долю
 риска на сделку (`max_risk_per_trade_pct`).
 
+### Копирование своего второго счёта Bybit
+
+Мост читает сделки **второго** аккаунта Bybit и отдаёт их боту на `http://127.0.0.1:8787`. Бот повторяет
+только новые входы и полные выходы по BTC и ETH на своей бумажной книге (и на демо, если включено
+`copy_demo_enabled`). Мост сам ордера не ставит: ключу хватает права на чтение.
+
+1. На втором аккаунте включи Demo Trading и создай API-ключ только на чтение (без торговли и без вывода).
+   Для демо ключ создаётся именно в режиме Demo Trading.
+2. Скопируй `bridge.env.example` в `bridge.env`. Впиши `BYBIT_LEADER_API_KEY` и `BYBIT_LEADER_API_SECRET`.
+   `BYBIT_LEADER_ENV=demo` (потом `mainnet` или `eu`). Это не ключ из `.env` бота.
+3. В `config.json` поставь `"copy_enabled": true`. Размер и лимиты — `copy_notional_quote`,
+   `copy_max_exposure_quote`, `copy_max_exposure_pct` (по умолчанию 60 % бумажного капитала).
+4. Запусти бота (`start.bat`) и открой вкладку Basis.
+5. В другом окне: `powershell -ExecutionPolicy Bypass -File scripts\run_bridge.ps1`
+   (или `python -m latbot.bridge.bybit_leader` из папки проекта).
+6. Сделка BTC или ETH на втором счёте появляется в блоке Copy. Уже открытые позиции мост только
+   пишет в лог; копировать их с самого начала — `BRIDGE_COPY_EXISTING=true`.
+
+Лог: консоль и `logs/bridge.log`. Если бот не отвечает, сигнал подождёт и будет отброшен, когда он
+старше `copy_max_signal_age_s` (в мосте это `BOT_MAX_SIGNAL_AGE_S`, по умолчанию 3 секунды).
+
 ### Первая стратегия («ловля лагов») выключена и в архиве
 
 С 11.11.2026 виртуальные сделки первой стратегии выключены (`shadow_trading` и `shadow_train_all_signals` =
