@@ -368,6 +368,59 @@ class Settings:
     mom_demo_enabled: bool = False  # config v12 turns it on for the owner; needs the Bybit Demo key in .env
     mom_demo_notional_quote: float = 100.0  # size per trade on the demo account (the risk limits cap it)
     mom_stale_s: float = 60.0  # no fresh book this long: venue switch / open position closed as "no data"
+    # Copy trading.  Off until a leader source is configured.  There is no Bybit follower API: events
+    # come from a local queue (copy_source=queue) or a JSONL file (copy_source=file).  The paper book
+    # below is not Momentum's.  Demo mirroring is a separate switch and stays on the demo host.
+    copy_enabled: bool = False
+    copy_leader_id: str = ""  # empty: accept every leader id the source sends
+    copy_source: str = "queue"  # queue | file
+    copy_source_path: str = ""  # JSONL path when copy_source is file
+    copy_venue: str = "bybit"
+    copy_assets: list[str] = field(default_factory=lambda: ["BTC", "ETH"])
+    copy_sizing: str = "fixed"  # fixed | equity_ratio
+    copy_notional_quote: float = 100.0  # fixed size, and the ceiling the equity ratio is cut to
+    copy_equity_ratio: float = 1.0  # leader notional * (paper equity / leader equity) * this
+    copy_max_notional_quote: float = 100.0
+    copy_max_exposure_quote: float = 300.0  # open paper notional, this strategy only
+    copy_max_exposure_pct: float = 60.0  # open notional may not exceed this % of paper equity; the lower of the two caps wins
+    copy_max_leverage: float = 2.0  # a leader above this is copied smaller, not at their leverage
+    copy_max_slippage_pct: float = 0.5  # drop the event when the mid is this far from the leader's fill
+    copy_max_signal_age_s: float = 3.0
+    copy_stop_pct: float = 5.0  # own stop; 0 exits only when the leader closes (or max hold)
+    copy_max_hold_s: float = 86400.0
+    copy_paper_balance_quote: float = 1000.0  # this strategy's virtual cash, separate from the others
+    copy_demo_enabled: bool = False
+    copy_demo_notional_quote: float = 100.0
+    copy_stale_s: float = 60.0
+    # Mean reversion.  Off by default.  Enter only after a turn back toward the 1h and/or 2h average.
+    # The distance from the deviation threshold to the exit band must beat the existing taker fee and
+    # basis_max_slippage_pct (see meanrev.clears_costs).  Those two assumptions are not set here.
+    mr_enabled: bool = False
+    mr_assets: list[str] = field(default_factory=lambda: ["BTC", "ETH"])
+    mr_venues: list[str] = field(default_factory=lambda: ["bybit"])
+    mr_notional_quote: float = 100.0
+    mr_use_1h: bool = True
+    mr_use_2h: bool = True
+    mr_fast_s: float = 3600.0
+    mr_slow_s: float = 7200.0
+    mr_dev_pct: float = 1.5  # still this far from every average in use, after the turn
+    mr_turn_window_s: float = 900.0
+    mr_turn_pct: float = 0.20  # give-back from the extreme before the entry
+    mr_exit_band_pct: float = 0.20  # close once price is this close to the average
+    mr_stop_pct: float = 0.8
+    mr_max_hold_s: float = 7200.0
+    mr_cooldown_s: float = 1800.0
+    mr_trend_s: float = 7200.0
+    mr_trend_block_pct: float = 3.0  # do not fade a move this large over mr_trend_s
+    mr_vol_enabled: bool = True
+    mr_vol_lookback_s: float = 3600.0
+    mr_vol_bucket_s: float = 60.0
+    mr_vol_max_pct: float = 0.25  # mean |bucket move|; above this the market is too violent to fade
+    mr_paper_balance_quote: float = 1000.0
+    mr_demo_enabled: bool = False
+    mr_demo_notional_quote: float = 100.0
+    mr_stale_s: float = 60.0
+    mr_cost_multiple: float = 1.25  # remaining move must exceed this times (round-trip taker + slippage cap)
     exchanges: list[ExchangeConfig] = field(default_factory=lambda: [ExchangeConfig(**asdict(e)) for e in DEFAULT_EXCHANGES])
     # ---- coverage: WS for the core watchlist, REST ticker polling for breadth --
     ws_assets: int = 25  # WebSocket streams per exchange: the whole Phase 3 pool (REST polling is 1-2 s slower)
@@ -764,6 +817,54 @@ class Settings:
         self.mom_vol_exclude_s = max(0.0, float(self.mom_vol_exclude_s))
         self.mom_vol_bucket_s = max(1.0, float(self.mom_vol_bucket_s))
         self.mom_vol_min_pct = max(0.0, float(self.mom_vol_min_pct))
+        src = str(self.copy_source or "queue").strip().lower()
+        if src not in ("queue", "file"):
+            raise ValueError("copy_source must be 'queue' or 'file'")
+        self.copy_source = src
+        sizing = str(self.copy_sizing or "fixed").strip().lower()
+        if sizing not in ("fixed", "equity_ratio"):
+            raise ValueError("copy_sizing must be 'fixed' or 'equity_ratio'")
+        self.copy_sizing = sizing
+        self.copy_leader_id = str(self.copy_leader_id or "").strip()
+        self.copy_source_path = str(self.copy_source_path or "").strip()
+        self.copy_venue = str(self.copy_venue or "bybit").strip().lower() or "bybit"
+        self.copy_assets = [str(a).strip().upper() for a in self.copy_assets if str(a).strip()] or ["BTC", "ETH"]
+        self.copy_notional_quote = max(1.0, float(self.copy_notional_quote))
+        self.copy_equity_ratio = max(0.0, float(self.copy_equity_ratio))
+        self.copy_max_notional_quote = max(1.0, float(self.copy_max_notional_quote))
+        self.copy_max_exposure_quote = max(1.0, float(self.copy_max_exposure_quote))
+        self.copy_max_exposure_pct = min(100.0, max(0.0, float(self.copy_max_exposure_pct)))
+        self.copy_max_leverage = max(1.0, float(self.copy_max_leverage))
+        self.copy_max_slippage_pct = max(0.0, float(self.copy_max_slippage_pct))
+        self.copy_max_signal_age_s = max(0.0, float(self.copy_max_signal_age_s))
+        self.copy_stop_pct = max(0.0, float(self.copy_stop_pct))
+        self.copy_max_hold_s = max(1.0, float(self.copy_max_hold_s))
+        self.copy_paper_balance_quote = max(1.0, float(self.copy_paper_balance_quote))
+        self.copy_demo_notional_quote = max(1.0, float(self.copy_demo_notional_quote))
+        self.copy_stale_s = max(1.0, float(self.copy_stale_s))
+        self.mr_assets = [str(a).strip().upper() for a in self.mr_assets if str(a).strip()] or ["BTC", "ETH"]
+        self.mr_venues = [str(v).strip().lower() for v in self.mr_venues if str(v).strip()] or ["bybit"]
+        if not self.mr_use_1h and not self.mr_use_2h:
+            self.mr_use_1h = True
+        self.mr_notional_quote = max(1.0, float(self.mr_notional_quote))
+        self.mr_fast_s = max(1.0, float(self.mr_fast_s))
+        self.mr_slow_s = max(1.0, float(self.mr_slow_s))
+        self.mr_dev_pct = max(0.01, float(self.mr_dev_pct))
+        self.mr_turn_window_s = max(1.0, float(self.mr_turn_window_s))
+        self.mr_turn_pct = max(0.0, float(self.mr_turn_pct))
+        self.mr_exit_band_pct = max(0.0, float(self.mr_exit_band_pct))
+        self.mr_stop_pct = max(0.01, float(self.mr_stop_pct))
+        self.mr_max_hold_s = max(1.0, float(self.mr_max_hold_s))
+        self.mr_cooldown_s = max(0.0, float(self.mr_cooldown_s))
+        self.mr_trend_s = max(1.0, float(self.mr_trend_s))
+        self.mr_trend_block_pct = max(0.0, float(self.mr_trend_block_pct))
+        self.mr_vol_lookback_s = max(1.0, float(self.mr_vol_lookback_s))
+        self.mr_vol_bucket_s = max(1.0, float(self.mr_vol_bucket_s))
+        self.mr_vol_max_pct = max(0.0, float(self.mr_vol_max_pct))
+        self.mr_paper_balance_quote = max(1.0, float(self.mr_paper_balance_quote))
+        self.mr_demo_notional_quote = max(1.0, float(self.mr_demo_notional_quote))
+        self.mr_stale_s = max(1.0, float(self.mr_stale_s))
+        self.mr_cost_multiple = max(1.0, float(self.mr_cost_multiple))
         if self.live_mode and self.paper_mode:
             # paper wins; live requires explicitly turning paper off
             self.live_mode = False

@@ -1611,7 +1611,7 @@
       var bal = d.balance || {};
       var cards = $('balance-cards'); clear(cards);
       var money = function (v) { var n = num(v); return (n < -0.004 ? '−$' : n > 0.004 ? '+$' : '$') + Math.abs(n).toFixed(2); };
-      var STRAT = { xfund: 'Funding between exchanges', momentum: 'Momentum BTC / ETH', carry: 'Funding carry', signals: 'Spot/futures signals' };
+      var STRAT = { xfund: 'Funding between exchanges', momentum: 'Momentum BTC / ETH', carry: 'Funding carry', signals: 'Spot/futures signals', copy: 'Copy trading', meanrev: 'Mean reversion' };
       var say = function (text) { var el = $('basis-action'); el.textContent = text; el.classList.remove('hidden'); };
       var card = function (name, b, opts) {
         opts = opts || {};
@@ -1625,6 +1625,7 @@
         if (b.open_n && b.open_priced < b.open_n) el.appendChild(h('div', { class: 'balance-off', text: (b.open_n - b.open_priced) + ' open position(s) have no fresh price yet: not in the number' }));
         if (b.unknown) el.appendChild(h('div', { class: 'balance-off', text: b.unknown + ' trade(s) with an unknown result are not counted' }));
         if (opts.note) el.appendChild(h('div', { class: 'balance-off', text: opts.note }));
+        if (b.paper_equity_quote != null) el.appendChild(h('div', { class: 'balance-line' }, h('span', { text: 'Paper book (equity / free)', title: 'This strategy’s own virtual cash. It is not shared with the other strategies.' }), h('span', { text: '$' + num(b.paper_equity_quote).toFixed(0) + ' / $' + num(b.paper_free_quote).toFixed(0) })));
         if (b.in_total === false) el.appendChild(h('div', { class: 'balance-off', text: 'Not in the total.' }));
         if (opts.key) {
           var key = opts.key;
@@ -1661,11 +1662,15 @@
         cards.appendChild(el);
       };
       if (bal.total) {
-        bal.total.open_n = (bal.xfund.open_n || 0) + (bal.momentum.open_n || 0) + (bal.carry.open_n || 0);
+        bal.total.open_n = (bal.xfund.open_n || 0) + (bal.momentum.open_n || 0) + (bal.carry.open_n || 0)
+          + (bal.copy && bal.copy.in_total ? bal.copy.open_n || 0 : 0)
+          + (bal.meanrev && bal.meanrev.in_total ? bal.meanrev.open_n || 0 : 0);
         bal.total.open_priced = bal.total.open_n;
         card('All strategies in use', bal.total, { total: true, key: 'all' });
         card('Funding between exchanges', bal.xfund, { key: 'xfund' });
         card('Momentum BTC / ETH', bal.momentum, { key: 'momentum' });
+        if (bal.copy) card('Copy trading', bal.copy, { key: 'copy', note: bal.copy.switched_off ? 'Switched off (copy_enabled). Own paper book.' : 'Own paper book, separate from momentum.' });
+        if (bal.meanrev) card('Mean reversion', bal.meanrev, { key: 'meanrev', note: bal.meanrev.switched_off ? 'Switched off (mr_enabled). Own paper book.' : 'Own paper book, separate from momentum and copy.' });
         card('Funding carry (spot + futures)', bal.carry, { key: 'carry' });
         var sigEmpty = bal.signals.switched_off && !bal.signals.closed_n && !bal.signals.open_n;
         if (!sigEmpty) card('Spot/futures signals', bal.signals, { key: 'signals', note: bal.signals.switched_off ? 'Switched off: it lost. No new trades.' : '' });
@@ -1679,11 +1684,11 @@
         return h('td', { class: 'num ' + (num(x.net_quote) > 0 ? 'pos' : num(x.net_quote) < 0 ? 'neg' : ''), text: money(x.net_quote) + ' (' + x.trades + ')' });
       };
       (hist.by_day || []).forEach(function (day) {
-        hd.appendChild(h('tr', null, h('td', { class: 'mono', text: day.day }), cell(day.xfund), cell(day.momentum), cell(day.carry),
+        hd.appendChild(h('tr', null, h('td', { class: 'mono', text: day.day }), cell(day.xfund), cell(day.momentum), cell(day.copy), cell(day.meanrev), cell(day.carry),
           h('td', { class: 'num', text: day.trades + ' (' + day.wins + ')' + (day.unknown ? ', ' + day.unknown + ' unknown' : '') }),
           h('td', { class: 'num ' + (num(day.total_quote) > 0 ? 'pos' : num(day.total_quote) < 0 ? 'neg' : ''), text: money(day.total_quote) })));
       });
-      if (!hd.children.length) hd.appendChild(h('tr', null, h('td', { class: 'muted', colspan: '6', text: 'No finished trades yet.' })));
+      if (!hd.children.length) hd.appendChild(h('tr', null, h('td', { class: 'muted', colspan: '8', text: 'No finished trades yet.' })));
       var ar = hist.archive || {};
       $('history-archive').textContent = ar.trades
         ? 'Archive (not counted anywhere): spot/futures signals, ' + ar.trades + ' trades, result ' + money(ar.net_quote) +
@@ -1824,6 +1829,79 @@
           openOr(t),
           demoCell(t.demo || {}),
           h('td', { class: 'wrap muted', text: (t.exit_reason || '') + (t.resumed ? ' · bot was restarted while open' : '') })));
+      });
+      var cp = d.copy || {}, cs2 = cp.stats || {};
+      var demoBlock = function (el, md, offKey) {
+        kvRows(el, !md ? [['Not available in this build', '']] : [
+          ['Status', md.ready ? 'working: orders go to the Bybit demo account' : (md.enabled ? 'NOT working: ' + (md.error || 'starting…') : 'switched off (setting ' + offKey + ')')],
+          ['API key in .env', md.key ? 'found' : 'not found'],
+          ['Demo balance', md.balance_quote == null ? '—' : '$' + num(md.balance_quote).toFixed(2)],
+          ['Size per trade (the risk limits can lower it)', '$' + num(md.notional_quote).toFixed(0)],
+          ['Trades: open / closed (in plus) / not sent', (md.open || 0) + ' / ' + (md.closed || 0) + ' (' + (md.wins || 0) + ') / ' + (md.skipped || 0)],
+          ['Result on the demo account', usd(md.net_quote)]
+        ]);
+      };
+      kvRows($('copy-stats'), [
+        ['How a leader is read', cs2.limitations || (cp.limitations || '—')],
+        ['Source / leader id', (cfg0.copy_source || 'queue') + (cfg0.copy_leader_id ? ' · ' + cfg0.copy_leader_id : ' · any leader id') + (cfg0.copy_enabled ? '' : ' · switched off')],
+        ['Sizing', (cfg0.copy_sizing || 'fixed') === 'equity_ratio'
+          ? 'equity ratio ' + num(cfg0.copy_equity_ratio) + ' (leader notional × your paper equity / leader equity)'
+          : 'fixed $' + num(cfg0.copy_notional_quote).toFixed(0)],
+        ['Caps', 'per trade $' + num(cfg0.copy_max_notional_quote).toFixed(0) + ' · open $' + num(cfg0.copy_max_exposure_quote).toFixed(0)
+          + ' or ' + num(cfg0.copy_max_exposure_pct) + '% of paper equity, whichever is lower'
+          + ' · leverage ' + num(cfg0.copy_max_leverage) + 'x · slip ' + num(cfg0.copy_max_slippage_pct) + '% · age ' + num(cfg0.copy_max_signal_age_s) + 's · stop ' + num(cfg0.copy_stop_pct) + '%'],
+        ['Paper book', '$' + num(cfg0.copy_paper_balance_quote).toFixed(0) + ' starting cash, this strategy only'],
+        ['Trades closed / open', (cs2.closed || 0) + ' / ' + (cs2.open || 0)],
+        ['P&L / fees', usd(cs2.pnl_quote) + ' / ' + usd(-(cs2.fees_quote || 0))],
+        ['Last event that was not copied', (cs2.last_skips || []).slice(-1)[0] || '—']
+      ]);
+      demoBlock($('copy-demo'), d.copy_demo, 'copy_demo_enabled');
+      var ct = $('copy-trades'); clear(ct);
+      (cp.trades || []).forEach(function (t) {
+        ct.appendChild(h('tr', null,
+          h('td', { class: 'mono', text: fmtTime(t.signal_ts) }), h('td', { text: t.asset }),
+          h('td', { class: t.side === 'long' ? 'pos' : 'neg', text: t.side }),
+          h('td', { text: t.leader_id || '—' }),
+          h('td', { text: t.status }),
+          h('td', { class: 'num', text: t.leader_px ? String(+num(t.leader_px).toPrecision(8)) : '—' }),
+          h('td', { class: 'num', text: t.entry_px ? String(+num(t.entry_px).toPrecision(8)) : '—' }),
+          h('td', { class: 'num', text: t.exit_px ? String(+num(t.exit_px).toPrecision(8)) : '—' }),
+          h('td', { class: 'num', text: usd(-(t.fees_quote || 0)) }),
+          openOr(t), demoCell(t.demo || {}),
+          h('td', { class: 'wrap muted', text: t.exit_reason || '' })));
+      });
+      var mr = d.meanrev || {}, mrs = mr.stats || {};
+      kvRows($('mr-stats'), [
+        ['Rule', (cfg0.mr_enabled ? 'on' : 'off') + ' · deviation ' + num(cfg0.mr_dev_pct) + '% of the '
+          + (cfg0.mr_use_1h ? '1h' : '') + (cfg0.mr_use_1h && cfg0.mr_use_2h ? ' and ' : '') + (cfg0.mr_use_2h ? '2h' : '')
+          + ' average, after a ' + num(cfg0.mr_turn_pct) + '% turn · exit within ' + num(cfg0.mr_exit_band_pct) + '% of the average'],
+        ['Guards', 'do not fade a ' + num(cfg0.mr_trend_block_pct) + '% trend · volatility ceiling ' + num(cfg0.mr_vol_max_pct) + '% · stop ' + num(cfg0.mr_stop_pct) + '% · max hold ' + Math.round(num(cfg0.mr_max_hold_s) / 60) + ' min'],
+        ['Costs', 'the move from the threshold to the exit band must beat ' + num(cfg0.mr_cost_multiple) + '× (round-trip taker + the existing slippage cap). Fees and that cap are not changed here.'],
+        ['Size / paper book', '$' + num(cfg0.mr_notional_quote).toFixed(0) + ' · starting cash $' + num(cfg0.mr_paper_balance_quote).toFixed(0) + ' (this strategy only)'],
+        ['Trades closed / open', (mrs.closed || 0) + ' / ' + (mrs.open || 0)],
+        ['Win rate', pctx(mrs.win_rate)],
+        ['Avg NET / P&L / fees', (mrs.avg_net_pct == null ? '—' : pct4(mrs.avg_net_pct)) + ' / ' + usd(mrs.pnl_quote) + ' / ' + usd(-(mrs.fees_quote || 0))],
+        ['Exits', Object.keys(mrs.exits || {}).map(function (k) { return k + ': ' + mrs.exits[k]; }).join(', ') || '—']
+      ]);
+      kvRows($('mr-status'), (mr.status || []).map(function (st) {
+        return [st.asset + (st.venue ? ' @ ' + st.venue : ''),
+          (st.dev_pct == null ? 'average warming up (' + Math.round(num(st.series_s) / 60) + ' min)' : 'deviation ' + pct4(st.dev_pct))
+          + (st.note ? ' · ' + st.note : '')];
+      }));
+      demoBlock($('mr-demo'), d.meanrev_demo, 'mr_demo_enabled');
+      var mrt = $('mr-trades'); clear(mrt);
+      (mr.trades || []).forEach(function (t) {
+        mrt.appendChild(h('tr', null,
+          h('td', { class: 'mono', text: fmtTime(t.signal_ts) }), h('td', { text: t.asset }),
+          h('td', { class: t.side === 'long' ? 'pos' : 'neg', text: t.side }),
+          h('td', { text: t.venue || '' }),
+          h('td', { text: t.status }),
+          h('td', { class: 'num', text: pct4(t.dev_pct) }),
+          h('td', { class: 'num', text: t.entry_px ? String(+num(t.entry_px).toPrecision(8)) : '—' }),
+          h('td', { class: 'num', text: t.exit_px ? String(+num(t.exit_px).toPrecision(8)) : '—' }),
+          h('td', { class: 'num', text: usd(-(t.fees_quote || 0)) }),
+          openOr(t), demoCell(t.demo || {}),
+          h('td', { class: 'wrap muted', text: t.exit_reason || '' })));
       });
       var xf = d.xfund || {}, xs = xf.stats || {};
       kvRows($('xfund-stats'), [
