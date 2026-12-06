@@ -29,3 +29,23 @@ def test_current_version_is_not_migrated_again():
 def test_defaults_match_owner_decisions():
     s = Settings()
     assert s.min_target_volume_quote == 500_000.0 and s.min_net_pct_show == 0.1
+
+
+def test_old_momentum_trail_is_moved_off_the_fee_line():
+    s = Settings.from_dict({"config_version": 12, "mom_trail_pct": 0.4})
+    assert s.mom_trail_pct == 0.5 and s.mom_trail_arm_pct == 1.0
+    custom = Settings.from_dict({"config_version": 12, "mom_trail_pct": 0.7})
+    assert custom.mom_trail_pct == 0.7  # a value the owner chose stays
+    kept = Settings.from_dict({"config_version": CONFIG_VERSION, "mom_trail_pct": 0.4, "mom_trail_arm_pct": 0.4})
+    assert kept.mom_trail_pct == 0.4 and kept.mom_trail_arm_pct == 0.4
+
+
+def test_momentum_entry_mode_must_be_breakout_or_pullback():
+    assert Settings().mom_entry_mode == "breakout"
+    assert Settings().paper_mode is True and Settings().live_mode is False
+    try:
+        Settings.from_dict({"mom_entry_mode": "chase"})
+    except ValueError as exc:
+        assert "mom_entry_mode" in str(exc)
+    else:
+        raise AssertionError("an unknown entry mode was accepted")

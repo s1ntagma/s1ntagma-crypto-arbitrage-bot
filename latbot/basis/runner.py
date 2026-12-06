@@ -537,7 +537,11 @@ class BasisRunner:
                 "xfund_min_edge_pct", "xfund_max_positions", "xfund_leverage", "xfund_liq_guard_pct",
                 "xfund_exit_horizon_h", "xfund_max_hold_h", "mom_enabled", "mom_assets", "mom_venues",
                 "mom_notional_quote", "mom_window_s", "mom_entry_pct", "mom_trend_s", "mom_trend_pct",
-                "mom_stop_pct", "mom_trail_pct", "mom_max_hold_s", "mom_cooldown_s", "mom_demo_enabled",
+                "mom_stop_pct", "mom_trail_pct", "mom_trail_arm_pct", "mom_entry_mode",
+                "mom_pullback_pct", "mom_pullback_max_pct", "mom_pullback_resume_pct",
+                "mom_htf_enabled", "mom_htf_ema_s", "mom_htf_min_sep_pct",
+                "mom_vol_enabled", "mom_vol_lookback_s", "mom_vol_exclude_s", "mom_vol_bucket_s",
+                "mom_vol_min_pct", "mom_max_hold_s", "mom_cooldown_s", "mom_demo_enabled",
                 "mom_demo_notional_quote")},
         }
 
